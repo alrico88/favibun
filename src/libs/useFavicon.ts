@@ -31,7 +31,9 @@ export interface LoadedFavicon {
   contentType: string;
 }
 
-export function isPrivateOrLocalHost(hostname: string): boolean {
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+function isPrivateOrLocalHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
 
   if (
@@ -161,19 +163,12 @@ async function readBoundedArrayBuffer(
     chunks.push(value);
   }
 
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return out.buffer;
+  return new Blob(chunks).arrayBuffer();
 }
 
 async function fetchWithSafeRedirects(
   url: string,
-  fetchFn: typeof fetch,
+  fetchFn: FetchLike,
 ): Promise<{ res: Response; finalUrl: string }> {
   let currentUrl = url;
 
@@ -203,7 +198,7 @@ async function fetchWithSafeRedirects(
   throw new FaviconNotFoundError(`Too many redirects for ${url}`);
 }
 
-export function useFavicon(fetchFn: typeof fetch = fetch) {
+export function useFavicon(fetchFn: FetchLike = fetch) {
   function getDefaultFavicon(url: string): string {
     const { host } = normalizeTargetUrl(url);
     return withQuery("https://ui-avatars.com/api/", { name: host });
@@ -241,14 +236,9 @@ export function useFavicon(fetchFn: typeof fetch = fetch) {
   }
 
   async function loadFavicon(url: string): Promise<LoadedFavicon> {
-    let res: Response;
-    let finalUrl = url;
-
-    if (url.startsWith("data:image/")) {
-      res = await fetchFn(url);
-    } else {
-      ({ res, finalUrl } = await fetchWithSafeRedirects(url, fetchFn));
-    }
+    const { res, finalUrl } = url.startsWith("data:image/")
+      ? { res: await fetchFn(url), finalUrl: url }
+      : await fetchWithSafeRedirects(url, fetchFn);
 
     if (!res.ok) {
       throw new FaviconNotFoundError(

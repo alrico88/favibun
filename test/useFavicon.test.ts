@@ -76,42 +76,42 @@ describe("useFavicon", () => {
   });
 
   it("blocks redirects to private/loopback addresses", async () => {
-    const fakeFetch = (async () =>
+    const { loadFavicon: load } = useFavicon(async () =>
       new Response(null, {
         status: 302,
         headers: { location: "http://127.0.0.1/secret" },
-      })) as unknown as typeof fetch;
+      }),
+    );
 
-    const { loadFavicon: load } = useFavicon(fakeFetch);
     await expect(load("https://example.com/favicon.ico")).rejects.toThrow(
       InvalidUrlError,
     );
   });
 
   it("rejects oversized favicon responses", async () => {
-    const fakeFetch = (async () =>
+    const { loadFavicon: load } = useFavicon(async () =>
       new Response(new Uint8Array(16), {
         status: 200,
         headers: {
           "content-type": "image/png",
           "content-length": String(10 * 1024 * 1024),
         },
-      })) as unknown as typeof fetch;
+      }),
+    );
 
-    const { loadFavicon: load } = useFavicon(fakeFetch);
     await expect(load("https://example.com/huge.png")).rejects.toThrow(
       FaviconNotFoundError,
     );
   });
 
   it("rejects non-image HTML 200 responses", async () => {
-    const fakeFetch = (async () =>
+    const { loadFavicon: load } = useFavicon(async () =>
       new Response("<html>404</html>", {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
-      })) as unknown as typeof fetch;
+      }),
+    );
 
-    const { loadFavicon: load } = useFavicon(fakeFetch);
     await expect(load("https://example.com/favicon.ico")).rejects.toThrow(
       FaviconNotFoundError,
     );
