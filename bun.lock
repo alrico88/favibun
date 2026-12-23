@@ -6,7 +6,6 @@
       "name": "favibun",
       "dependencies": {
         "@elysia/openapi": "^2.0.0-rc.2",
-        "@victr/favicon-fetcher": "^4.0.1",
         "elysia": "^2.0.0-rc.11",
         "elysia-rate-limit": "^5.1.2",
         "mrmime": "^2.0.1",
@@ -29,8 +28,6 @@
     "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 
     "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
-
-    "@victr/favicon-fetcher": ["@victr/favicon-fetcher@4.0.1", "", {}, "sha512-AHhsc7hvCf8UJvmgE6VldjZ4axexQUJOr3D8F3J7u8plTaWqA68u3AFLgbTcD0rDkAGq7zu2Pl/wiNGpIFhaew=="],
 
     "bun-types": ["bun-types@1.5.0", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-HRxf3tNMrtEtkN0nxmBQYyMGxXufB67mFDxuDqxjvBsPsl7w1sdegPZbB7m8I57YhK+wMCNQt3yaKI4NFATr6w=="],
 

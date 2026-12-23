@@ -18,7 +18,6 @@
   "license": "MIT",
   "dependencies": {
     "@elysia/openapi": "^2.0.0-rc.2",
-    "@victr/favicon-fetcher": "^4.0.1",
     "elysia": "^2.0.0-rc.11",
     "elysia-rate-limit": "^5.1.2",
     "mrmime": "^2.0.1",
