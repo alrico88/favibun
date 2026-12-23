@@ -103,6 +103,10 @@ describe("favibun API (Eden Treaty)", () => {
     expect(status).toBe(200);
     expect(response.headers.get("content-type")).toBe("image/svg+xml");
     expect(response.headers.get("cache-control")).toBe("public, max-age=86400");
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox",
+    );
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(data).toBeTruthy();
   });
 
@@ -130,6 +134,10 @@ describe("favibun API (Eden Treaty)", () => {
     expect(status).toBe(200);
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(response.headers.get("cache-control")).toBe("public, max-age=86400");
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox",
+    );
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   it("GET /generic returns 502 if upstream avatar service fails instead of recursing", async () => {

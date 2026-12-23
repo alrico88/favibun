@@ -1,3 +1,4 @@
+import { lookup as dnsLookup } from "node:dns/promises";
 import { faviconAsText } from "@victr/favicon-fetcher";
 import { lookup } from "mrmime";
 import { withQuery } from "ufo";
@@ -5,6 +6,9 @@ import { withQuery } from "ufo";
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (compatible; favibun/1.2; +https://github.com/alrico88/favibun)";
 const FETCH_TIMEOUT_MS = 5_000;
+const RESOLVE_TIMEOUT_MS = 8_000;
+const MAX_REDIRECTS = 5;
+const MAX_FAVICON_BYTES = 2 * 1024 * 1024;
 const NOT_FOUND_SENTINEL =
   "https://raw.githubusercontent.com/victrme/favicon-fetcher/main/package/icons/notfound.svg";
 
@@ -27,7 +31,7 @@ export interface LoadedFavicon {
   contentType: string;
 }
 
-function isPrivateOrLocalHost(hostname: string): boolean {
+export function isPrivateOrLocalHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
 
   if (
@@ -92,6 +96,23 @@ export function normalizeTargetUrl(rawUrl: string): URL {
   return parsed;
 }
 
+async function assertPublicDestination(rawUrl: string): Promise<URL> {
+  const parsed = normalizeTargetUrl(rawUrl);
+
+  let records: Array<{ address: string }>;
+  try {
+    records = await dnsLookup(parsed.hostname, { all: true });
+  } catch {
+    throw new FaviconNotFoundError(`Failed to resolve host: ${parsed.hostname}`);
+  }
+
+  if (records.length === 0 || records.some((r) => isPrivateOrLocalHost(r.address))) {
+    throw new InvalidUrlError(`Disallowed resolved IP for ${parsed.hostname}`);
+  }
+
+  return parsed;
+}
+
 function inferContentType(url: string, headerValue: string | null): string | null {
   const headerMime = headerValue?.split(";")[0]?.trim().toLowerCase();
 
@@ -111,59 +132,143 @@ function inferContentType(url: string, headerValue: string | null): string | nul
   return guessed?.startsWith("image/") ? guessed : "image/png";
 }
 
-export function useFavicon() {
-  function getDefaultFavicon(url: string): string {
-    const { host } = normalizeTargetUrl(url);
-    return withQuery("https://ui-avatars.com/api/", { name: host });
+async function readBoundedArrayBuffer(
+  res: Response,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const contentLength = Number(res.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new FaviconNotFoundError(`Favicon exceeds ${maxBytes} byte limit`);
   }
 
-  async function resolveFavicon(url: string): Promise<string> {
-    const normalized = normalizeTargetUrl(url);
-    const resolved = await faviconAsText(normalized.href, { check: "all" });
-
-    if (!resolved || resolved === NOT_FOUND_SENTINEL) {
-      throw new FaviconNotFoundError(`No favicon found for ${normalized.host}`);
-    }
-
-    if (!resolved.startsWith("data:image/")) {
-      normalizeTargetUrl(resolved);
-    }
-
-    return resolved;
+  if (!res.body) {
+    return res.arrayBuffer();
   }
 
-  async function loadFavicon(url: string): Promise<LoadedFavicon> {
-    if (!url.startsWith("data:image/")) {
-      normalizeTargetUrl(url);
-    }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
 
-    const res = await fetch(url, {
-      redirect: "follow",
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new FaviconNotFoundError(`Favicon exceeds ${maxBytes} byte limit`);
+    }
+    chunks.push(value);
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return out.buffer;
+}
+
+async function fetchWithSafeRedirects(
+  url: string,
+  fetchFn: typeof fetch,
+): Promise<{ res: Response; finalUrl: string }> {
+  let currentUrl = url;
+
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    await assertPublicDestination(currentUrl);
+
+    const res = await fetchFn(currentUrl, {
+      redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
         "User-Agent": process.env.USER_AGENT || DEFAULT_USER_AGENT,
       },
     });
 
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) {
+        throw new FaviconNotFoundError(`Redirect without Location from ${currentUrl}`);
+      }
+      currentUrl = new URL(location, currentUrl).href;
+      continue;
+    }
+
+    return { res, finalUrl: currentUrl };
+  }
+
+  throw new FaviconNotFoundError(`Too many redirects for ${url}`);
+}
+
+export function useFavicon(fetchFn: typeof fetch = fetch) {
+  function getDefaultFavicon(url: string): string {
+    const { host } = normalizeTargetUrl(url);
+    return withQuery("https://ui-avatars.com/api/", { name: host });
+  }
+
+  async function resolveFavicon(url: string): Promise<string> {
+    const normalized = await assertPublicDestination(url);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new FaviconNotFoundError(`Timed out resolving ${normalized.host}`)),
+        RESOLVE_TIMEOUT_MS,
+      );
+    });
+
+    let resolved: string;
+    try {
+      resolved = await Promise.race([
+        faviconAsText(normalized.origin, { check: "best" }),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!resolved || resolved === NOT_FOUND_SENTINEL) {
+      throw new FaviconNotFoundError(`No favicon found for ${normalized.host}`);
+    }
+
+    if (!resolved.startsWith("data:image/")) {
+      await assertPublicDestination(resolved);
+    }
+
+    return resolved;
+  }
+
+  async function loadFavicon(url: string): Promise<LoadedFavicon> {
+    let res: Response;
+    let finalUrl = url;
+
+    if (url.startsWith("data:image/")) {
+      res = await fetchFn(url);
+    } else {
+      ({ res, finalUrl } = await fetchWithSafeRedirects(url, fetchFn));
+    }
+
     if (!res.ok) {
       throw new FaviconNotFoundError(
-        `Failed to load favicon (${res.status}) from ${url}`,
+        `Failed to load favicon (${res.status}) from ${finalUrl}`,
       );
     }
 
     const contentType = inferContentType(
-      res.url || url,
+      finalUrl,
       res.headers.get("content-type"),
     );
 
     if (!contentType) {
       throw new FaviconNotFoundError(
-        `Non-image response (${res.headers.get("content-type")}) from ${url}`,
+        `Non-image response (${res.headers.get("content-type")}) from ${finalUrl}`,
       );
     }
 
     return {
-      data: await res.arrayBuffer(),
+      data: await readBoundedArrayBuffer(res, MAX_FAVICON_BYTES),
       contentType,
     };
   }

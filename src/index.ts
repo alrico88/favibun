@@ -21,6 +21,8 @@ function imageResponse(data: ArrayBuffer, contentType: string): Response {
     headers: {
       "Content-Type": contentType,
       "Cache-Control": CACHE_CONTROL_HEADER,
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }
