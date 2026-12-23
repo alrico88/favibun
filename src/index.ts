@@ -1,95 +1,115 @@
-import { Elysia, t } from "elysia";
-import { useFavicon } from "./libs/useFavicon";
-import { mimes, lookup } from "mrmime";
-import { withQuery } from "ufo";
-import { swagger } from "@elysiajs/swagger";
-import { Unit, convertToMilliseconds } from "espera";
+import { Elysia, status, t } from "elysia";
+import { openapi } from "@elysia/openapi";
 import { rateLimit } from "elysia-rate-limit";
+import { withQuery } from "ufo";
+import pkg from "../package.json";
+import {
+  FaviconNotFoundError,
+  InvalidUrlError,
+  useFavicon,
+} from "./libs/useFavicon";
 
-const app = new Elysia()
-  .use(swagger())
-  .use(
-    rateLimit({
-      duration: convertToMilliseconds(1, Unit.minutes),
-      max: Number(process.env.REQUESTS_PER_MIN ?? 200),
-      countFailedRequest: true,
-    }),
-  )
-  .onBeforeHandle((c) => {
-    c.set.headers["Cache-Control"] = `max-age=${convertToMilliseconds(
-      1,
-      Unit.days,
-    )}`;
-  })
-  .get(
-    "/generic",
-    async (c) => {
-      const { url } = c.query;
+const CACHE_CONTROL_HEADER = "public, max-age=86400";
 
-      const { loadFavicon, getDefaultFavicon } = useFavicon();
+function getPositiveIntEnv(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
 
-      const favicon = await loadFavicon(getDefaultFavicon(url as string));
-
-      c.set.headers["Content-Type"] = mimes.png;
-
-      return new Response(favicon);
+function imageResponse(data: ArrayBuffer, contentType: string): Response {
+  return new Response(data, {
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": CACHE_CONTROL_HEADER,
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "X-Content-Type-Options": "nosniff",
     },
-    {
-      query: t.Object({
-        url: t.String(),
+  });
+}
+
+const urlQuerySchema = {
+  query: t.Object({
+    url: t.String({ minLength: 1 }),
+  }),
+};
+
+export function createApp(faviconService = useFavicon()) {
+  const requestsPerMin = getPositiveIntEnv(process.env.REQUESTS_PER_MIN, 200);
+
+  return new Elysia()
+    .use(
+      openapi({
+        path: "/swagger",
+        documentation: {
+          info: {
+            title: pkg.name,
+            version: pkg.version,
+            description: "API to resolve and serve website favicons",
+          },
+        },
       }),
-      response: t.Any(),
-    },
-  )
-  .get(
-    "/image",
-    async (c) => {
-      const { loadFavicon, resolveFavicon } = useFavicon();
-
-      const { url } = c.query;
+    )
+    .use(
+      rateLimit({
+        duration: 60_000,
+        max: requestsPerMin,
+        countFailedRequest: true,
+      }),
+    )
+    .get("/generic", urlQuerySchema, async ({ query: { url } }) => {
       try {
-        const faviconUrl = await resolveFavicon(url as string);
+        const defaultUrl = faviconService.getDefaultFavicon(url);
+        const { data, contentType } =
+          await faviconService.loadFavicon(defaultUrl);
 
-        const favicon = await loadFavicon(faviconUrl);
+        return imageResponse(data, contentType);
+      } catch (error) {
+        if (error instanceof InvalidUrlError) {
+          return status(400, error.message);
+        }
 
-        mimes.ico = "image/x-icon";
-
-        const mime = lookup(faviconUrl);
-
-        c.set.headers["Content-Type"] = mime || mimes.png;
-
-        return new Response(favicon);
-      } catch {
-        c.set.redirect = withQuery("/generic", {
-          url,
-        });
+        return status(502, "Failed to load generic avatar");
       }
-    },
-    {
-      query: t.Object({
-        url: t.String(),
-      }),
-      response: t.Any(),
-    },
-  )
-  .get(
-    "/raw",
-    async (c) => {
-      const { resolveFavicon } = useFavicon();
+    })
+    .get("/image", urlQuerySchema, async ({ query: { url }, redirect }) => {
+      try {
+        const faviconUrl = await faviconService.resolveFavicon(url);
+        const { data, contentType } =
+          await faviconService.loadFavicon(faviconUrl);
 
-      const { url } = c.query;
+        return imageResponse(data, contentType);
+      } catch (error) {
+        if (error instanceof InvalidUrlError) {
+          return status(400, error.message);
+        }
 
-      return resolveFavicon(url as string);
-    },
-    {
-      query: t.Object({
-        url: t.String(),
-      }),
-      response: t.String(),
-    },
-  )
-  .listen(3000);
+        return redirect(withQuery("/generic", { url }), 302);
+      }
+    })
+    .get("/raw", urlQuerySchema, async ({ query: { url }, set }) => {
+      try {
+        const faviconUrl = await faviconService.resolveFavicon(url);
+        set.headers["Cache-Control"] = CACHE_CONTROL_HEADER;
+        return faviconUrl;
+      } catch (error) {
+        if (error instanceof InvalidUrlError) {
+          return status(400, error.message);
+        }
+        if (error instanceof FaviconNotFoundError) {
+          return status(404, error.message);
+        }
 
-console.log(
-  `🦊 Elysia is running at ${app.server?.hostname}:${app.server?.port}`,
-);
+        return status(502, "Failed to resolve favicon");
+      }
+    });
+}
+
+export const app = createApp();
+
+if (import.meta.main) {
+  const port = getPositiveIntEnv(process.env.PORT, 3000);
+  app.listen(port);
+  console.log(
+    `🦊 Elysia is running at ${app.server?.hostname}:${app.server?.port}`,
+  );
+}

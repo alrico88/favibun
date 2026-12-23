@@ -1,16 +1,16 @@
-FROM oven/bun
+FROM oven/bun:1.5-slim
 
 WORKDIR /app
 
-COPY package.json .
-COPY bun.lockb .
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production
 
-RUN bun install --production
+COPY src ./src
+COPY tsconfig.json ./
 
-COPY src src
-COPY tsconfig.json .
-
-ENV NODE_ENV production
-CMD ["bun", "src/index.ts"]
+ENV NODE_ENV=production
+USER bun
 
 EXPOSE 3000
+
+CMD ["bun", "run", "src/index.ts"]
